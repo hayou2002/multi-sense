@@ -1,0 +1,31 @@
+{
+  "manifestVersion": 2,
+  "id": "multi-sense",
+  "name": "多维感知",
+  "version": "1.6.0",
+  "description": "把此刻、天气趋势与即将发生的变化，轻轻带到对话里。",
+  "entry": "index.js",
+  "icon": "assets/icon.svg",
+  "minAppVersion": "1.5.118-beta",
+  "capabilities": ["app/hooks.agent-pre-step"],
+  "network": {
+    "allowedHosts": ["uapis.cn", "api.open-meteo.com", "geocoding-api.open-meteo.com", "air-quality-api.open-meteo.com"],
+    "methods": ["GET"],
+    "defaultTimeoutMs": 8000,
+    "maxResponseBytes": 262144
+  },
+  "contributes": {
+    "settings": {
+      "title": "多维感知",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "city": { "type": "string", "default": "", "title": "常在城市", "description": "填写城市或区县全名，例如「上海市」。留空则仅按网络出口大致定位，不读取系统精确位置。" },
+          "timeZone": { "type": "string", "default": "Asia/Shanghai", "title": "时区", "description": "决定当前时间、日期与昼夜判断，例如 Asia/Shanghai。" },
+          "autoWeather": { "type": "boolean", "default": true, "title": "感知天气", "description": "从公开天气服务获取城市天气、未来 12 小时趋势和明日预报，不读取系统精确位置。" },
+          "weatherAlerts": { "type": "boolean", "default": true, "title": "留意天气变化", "description": "在相关对话中提醒明显降温、转雨、风力跳变与官方预警，不主动打断你。" }
+        }
+      }
+    }
+  }
+}

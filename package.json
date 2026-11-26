@@ -1,0 +1,13 @@
+{
+  "name": "multi-sense",
+  "version": "1.6.0",
+  "private": true,
+  "type": "module",
+  "description": "为 openhanako 增加时间、天气与变化感知的 Hana v2 应用",
+  "scripts": {
+    "test": "node --test scripts/run-tests.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
