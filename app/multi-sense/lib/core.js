@@ -1,4 +1,4 @@
-import { weatherWindowLines } from "./weather-windows.js";
+import { localMinute, weatherWindowLines } from './weather-windows.js';
 
 export const SENSE_START = "【多维感知·现实快照】";
 export const SENSE_END = "【/多维感知·现实快照】";
@@ -12,8 +12,7 @@ export const DEFAULT_STATE = {
   location: null,
 };
 
-const WEATHER_WORDS =
-  /(天气|气象|下雨|降雨|阵雨|雨|雪|气温|温度|体感|湿度|刮风|风力|风速|带伞|雷电|晴|阴|多云|雾|冷暖|热不热|冷不冷|今天|明天|出门|出行|通勤|weather|rain|snow|temperature|humid|wind|forecast)/i;
+const WEATHER_WORDS = /(天气|气象|下雨|降雨|有雨|阵雨|雨天|雨伞|下雪|降雪|气温|体感|湿度|刮风|风力|风速|带伞|雷电|晴天|阴天|多云|大雾|冷暖|热不热|冷不冷|出门|出行|通勤|日出|日落|紫外线|防晒|空气质量|穿什么|跑步|降温|下不下雨|\b(?:weather|rain(?:ing)?|snow|temperature|humidity|wind|forecast|sunrise|sunset|aqi)\b)/i;
 
 export function isWeatherPrompt(value) {
   return WEATHER_WORDS.test(String(value || ""));
@@ -75,54 +74,37 @@ export function timeInfo(now = new Date(), timeZone = "Asia/Shanghai") {
   };
 }
 
-function clockSnapshot(now, timeZone) {
-  const safeZone = validTimeZone(timeZone) ? timeZone : "Asia/Shanghai";
-  const local = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: safeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    weekday: "short",
-    hour12: false,
-  }).formatToParts(now);
-  const utc = new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "UTC",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(now);
-  const localValues = partsMap(local);
-  const utcValues = partsMap(utc);
-  return {
-    local: `${localValues.year}-${localValues.month}-${localValues.day} ${localValues.hour}:${localValues.minute}:${localValues.second}（${weekdayName(localValues.weekday)}，${safeZone}）`,
-    utc: `${utcValues.year}-${utcValues.month}-${utcValues.day} ${utcValues.hour}:${utcValues.minute}:${utcValues.second}`,
-  };
-}
-
 export function normalizeState(value, config = {}) {
   const input = value && typeof value === "object" ? value : {};
   const zone = typeof config.timeZone === "string" && config.timeZone ? config.timeZone : input.timeZone;
+  const city = String(config.city ?? (input.location?.source==='network' ? '' : input.city) ?? '').trim().slice(0,80);
+  const timeZone = validTimeZone(zone) ? zone : 'Asia/Shanghai';
+  const changed = city !== (input.city || '') || timeZone !== (input.timeZone || 'Asia/Shanghai');
   return {
-    ...DEFAULT_STATE,
-    ...input,
-    city: String(config.city || input.city || "").trim().slice(0, 80),
-    timeZone: validTimeZone(zone) ? zone : "Asia/Shanghai",
+    ...DEFAULT_STATE, ...input, city, timeZone,
+    mode: ['quiet','natural','rich'].includes(config.mode) ? config.mode : 'natural',
+    calendar: config.calendar ?? input.calendar ?? true,
+    weather: changed ? null : input.weather ?? null,
+    location: {source: city ? 'user' : 'network'},
     autoWeather: config.autoWeather ?? input.autoWeather ?? true,
     weatherAlerts: config.weatherAlerts ?? input.weatherAlerts ?? true,
   };
 }
 
-function observedText(value) {
-  if (!value) return "未知";
+function observedText(value, timeZone) {
+  if (!value) return '未知';
+  if (/^\d{4}-\d\d-\d\d[ T]\d\d:\d\d(:\d\d)?$/.test(value)) return value+'（来源当地时间）';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString("zh-CN", { hour12: false });
+  return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString('zh-CN',{timeZone,hour12:false});
+}
+
+export function weatherAge(weather, now) {
+  const fetched = Date.parse(weather?.fetchedAt);
+  const report = String(weather?.observedAt || '').replace(' ','T');
+  // UApi returns mainland local station time without an offset.
+  const observed = Date.parse(/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d)?$/.test(report) ? report+'+08:00' : report);
+  const ages = [observed,fetched].filter(Number.isFinite).map(t => now.getTime()-t);
+  return !ages.length || Math.min(...ages)<-300000 ? Infinity : Math.max(...ages);
 }
 
 function citySource(state, weather) {
@@ -131,8 +113,11 @@ function citySource(state, weather) {
   return weather?.city ? "天气服务返回" : "未确认";
 }
 
-function fullWeatherLines(state, weather) {
-  if (!weather) return ["天气暂未取得，请如实说明，不要编造。"];
+export function fullWeatherLines(state, weather, now) {
+  if (!weather) return ['天气暂未取得，请如实说明，不要编造。'];
+  const age = weatherAge(weather, now);
+  if (age >= 7200000) return ['天气数据已过期，不可作为当前实况或未来预报。'];
+  if (age >= 3600000) return ['仅有历史观测（'+observedText(weather.observedAt,state.timeZone)+'）：'+weather.text+'，'+weather.temperature+'°C，不代表当前天气。'];
   const lines = [];
   const place = state.city || weather.city || "未确认";
   const station = weather.city && weather.city !== place ? `，天气站点 ${weather.city}` : "";
@@ -144,39 +129,16 @@ function fullWeatherLines(state, weather) {
   if (weather.humidity != null) details.push(`湿度 ${weather.humidity}%`);
   if (weather.wind) details.push(weather.wind);
   lines.push(`天气：${details.join("，")}。`);
-  if (weather.tomorrow) {
+  const sameDay = !weather.fetchedAt || Number.isFinite(Date.parse(weather.fetchedAt)) && localMinute(new Date(weather.fetchedAt),state.timeZone).slice(0,10) === localMinute(now,state.timeZone).slice(0,10);
+  if (sameDay && weather.tomorrow) {
     lines.push(`明日：${weather.tomorrow.text}，${weather.tomorrow.min}～${weather.tomorrow.max}°C。`);
   }
-  lines.push(...weatherWindowLines(weather, state.timeZone));
-  if (state.weatherAlerts && Array.isArray(weather.alerts)) {
+  lines.push(...weatherWindowLines(weather, state.timeZone, now));
+  if (sameDay && state.weatherAlerts && Array.isArray(weather.alerts)) {
     weather.alerts.slice(0, 4).forEach((alert) => lines.push(`天气留意：${alert}`));
   }
-  lines.push(`天气观测时间：${observedText(weather.observedAt)}。公开天气服务可能有延迟，不等于窗外实时情况。`);
+  lines.push((weather.observedAt?'天气数据时间：':'仅有获取时间：')+observedText(weather.observedAt || weather.fetchedAt,state.timeZone)+'。来源：UApi / Open-Meteo，预报为估算。');
   return lines;
-}
-
-export function buildSenseSnapshot(state, prompt = "", now = new Date(), options = {}) {
-  const firstTurn = options.firstTurn === true;
-  const pendingAlerts = Array.isArray(options.pendingAlerts) ? options.pendingAlerts.filter(Boolean).slice(0, 3) : [];
-  const weatherMode = state.autoWeather
-    ? options.weatherMode || (firstTurn || isWeatherPrompt(prompt) ? "full" : pendingAlerts.length ? "alerts" : "none")
-    : "none";
-  const time = timeInfo(now, state.timeZone);
-  const clock = clockSnapshot(now, state.timeZone);
-  const lines = [
-    "以下是应用提供的现实信息，不是用户刚刚说过的话。只在相关时自然使用，不要复述全部内容，也不要据此推断健康、情绪或精确位置。",
-    `当前时间：${clock.local}`,
-    `UTC 时间：${clock.utc}`,
-    `昼夜：${time.phase}，${time.daylight}。`,
-  ];
-  const weather = state.autoWeather ? state.weather : null;
-  if (weatherMode === "full") {
-    lines.push(...fullWeatherLines(state, weather));
-  } else if (weatherMode === "alerts" && state.weatherAlerts && pendingAlerts.length) {
-    lines.push(`天气变化：${pendingAlerts.join("；")}。`);
-    if (weather) lines.push(`天气观测时间：${observedText(weather.observedAt)}。`);
-  }
-  return `${SENSE_START}\n${lines.join("\n")}\n${SENSE_END}`;
 }
 
 const WMO = [
@@ -193,7 +155,8 @@ const WMO = [
 ];
 
 export function weatherCode(code) {
-  return WMO.find(([codes]) => codes.includes(Number(code)))?.[1] || "天气变化";
+  if (code == null) return "天气变化";
+  return WMO.find(([codes]) => codes.includes(Number(code)) || (codes.length===2 && code>codes[0] && code<codes[1]))?.[1] || '天气变化';
 }
 
 export function parseWindLevel(value) {
@@ -206,7 +169,7 @@ function isRain(value) {
 }
 
 export function normalizeWeather(live, forecast, previous, observedAt, alertsEnabled = true) {
-  if (!live || live.temperature == null) throw new Error("天气服务未返回有效观测");
+  if (!live || live.temperature == null || String(live.temperature).trim()==='' || !Number.isFinite(Number(live.temperature))) throw new Error('天气服务未返回有效观测');
   const weather = {
     city: live.district || live.city || live.province || "",
     text: live.weather || "未知",
@@ -214,12 +177,13 @@ export function normalizeWeather(live, forecast, previous, observedAt, alertsEna
     humidity: live.humidity ?? null,
     wind: [live.wind_direction, live.wind_power].filter(Boolean).join(" "),
     windLevel: parseWindLevel(live.wind_power),
-    observedAt: live.report_time || observedAt,
+    observedAt: live.report_time || null,
+    fetchedAt: observedAt,
     tomorrow: null,
     alerts: [],
   };
   const daily = forecast?.daily;
-  if (daily?.time?.length > 1) {
+  if (daily?.time?.length > 1 && [daily.weather_code?.[1],daily.temperature_2m_min?.[1],daily.temperature_2m_max?.[1]].every(Number.isFinite)) {
     weather.tomorrow = {
       text: weatherCode(daily.weather_code[1]),
       min: Math.round(daily.temperature_2m_min[1]),
@@ -261,6 +225,6 @@ export function stateView(state, now = new Date()) {
     weather: state.autoWeather ? state.weather : null,
     autoWeather: state.autoWeather,
     weatherAlerts: state.weatherAlerts,
-    contextPreview: buildSenseSnapshot(state, "今天 天气", now, { firstTurn: true, weatherMode: "full" }),
+    mode: state.mode,
   };
 }

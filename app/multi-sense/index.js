@@ -1,23 +1,25 @@
 import { defineApp } from "./sdk/app-contract/server-client.js";
 import {
-  buildSenseSnapshot,
-  isWeatherPrompt,
   normalizeState,
   normalizeWeather,
-  stateView,
+  stateView, weatherAge,
 } from "./lib/core.js";
 import {
-  applySenseSnapshot,
-  countUserMessages,
+  appendSenseSnapshot,
   lastUserIndex,
-  messageText,
-} from "./lib/injection.js";
-import { weatherLocationCandidates, weatherTimeline } from "./lib/weather-windows.js";
+} from './lib/injection.js';
+import { weatherLocationCandidates, weatherTimeline } from './lib/weather-windows.js';
+import { decide, passive, moonLine } from './lib/context.js';
+import { calendarLine } from './lib/calendar.js';
+import { weatherWindowLines } from './lib/weather-windows.js';
+import { senseTool } from './lib/query.js';
 
 const APP_ID = "multi-sense";
 const WEATHER_REFRESH_MS = 15 * 60 * 1000;
 const WEATHER_BACKGROUND_MS = 60 * 60 * 1000;
-const WEATHER_HOOK_WAIT_MS = 3200;
+let cooldownUntil = 0;
+let activeKey;
+let generation = 0;
 
 let sdk;
 let cachedState;
@@ -26,8 +28,6 @@ let refreshPromise;
 let warmTimer;
 let backgroundTimer;
 let registrations = [];
-let pendingAlerts = [];
-const seenAlerts = new Set();
 const recentErrors = [];
 
 async function currentState(reload = false) {
@@ -35,6 +35,13 @@ async function currentState(reload = false) {
   if (cachedState) return cachedState;
   const [stored, config] = await Promise.all([sdk.storage.global.get("reality", {}), sdk.config.getAll()]);
   cachedState = normalizeState(stored, config);
+  const key = JSON.stringify([cachedState.city,cachedState.timeZone,cachedState.autoWeather,cachedState.weatherAlerts]);
+  if (key !== activeKey) {
+    activeKey = key;
+    generation++;
+    refreshPromise = null;
+    cooldownUntil = 0;
+  }
   return cachedState;
 }
 
@@ -70,16 +77,12 @@ async function geocodeWeatherPlace(live) {
   return null;
 }
 
-function alertSignature(alert, now = new Date()) {
-  return `${now.toISOString().slice(0, 10)}|${alert}`;
-}
-
 async function refreshWeather(force = false) {
   const state = await currentState();
   if (!state.autoWeather || refreshPromise) return refreshPromise || state;
   const fetchedAt = state.weather?.fetchedAt ? Date.parse(state.weather.fetchedAt) : 0;
-  const hasWindow = (state.weather?.window?.upcoming || []).length > 0;
-  if (!force && hasWindow && Date.now() - fetchedAt < WEATHER_REFRESH_MS) return state;
+  if (!force && (Date.now()<cooldownUntil || (Date.now() >= fetchedAt && Date.now()-fetchedAt < WEATHER_REFRESH_MS))) return state;
+  const run = generation;
   refreshPromise = (async () => {
     try {
       const query = state.city ? `city=${encodeURIComponent(state.city)}` : "";
@@ -89,7 +92,7 @@ async function refreshWeather(force = false) {
         const place = await geocodeWeatherPlace(live);
         if (place) {
           forecast = await getJson(
-            `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&hourly=temperature_2m,precipitation_probability,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,sunset&forecast_days=2&forecast_hours=24&timezone=${encodeURIComponent(state.timeZone)}`,
+            `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=apparent_temperature,uv_index&hourly=temperature_2m,precipitation_probability,precipitation,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset&forecast_days=2&timezone=${encodeURIComponent(state.timeZone)}`,
             12000,
           );
         }
@@ -98,7 +101,7 @@ async function refreshWeather(force = false) {
         await sdk.logger.info(`[${APP_ID}] 天气趋势暂不可用：${error.message}`);
       }
       let airQuality = null;
-      if (forecast?.latitude) {
+      if (Number.isFinite(forecast?.latitude)) {
         try {
           const air = await getJson(
             `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${forecast.latitude}&longitude=${forecast.longitude}&current=us_aqi&timezone=${encodeURIComponent(state.timeZone)}`,
@@ -109,49 +112,36 @@ async function refreshWeather(force = false) {
           airQuality = null;
         }
       }
+      if (run !== generation) return cachedState;
       const observedAt = new Date().toISOString();
       const next = await update((value) => {
-        const previous = value.weather;
+        if (run !== generation) return value;
+        const previous = value.weather?.city === (live.district || live.city || live.province) && weatherAge(value.weather,new Date())<7200000 ? value.weather : null;
         value.weather = {
           ...normalizeWeather(live, forecast, previous, observedAt, value.weatherAlerts),
           fetchedAt: observedAt,
         };
         value.weather.window = weatherTimeline(forecast, null, new Date(), value.timeZone);
         value.weather.window.airQuality = airQuality;
-        if (!value.city && value.weather.city) {
-          value.city = value.weather.city;
-          value.location = { source: "network", label: "网络大致定位 · 仅供参考", updatedAt: observedAt };
-        }
+
         return value;
       });
-      if (next.weatherAlerts) {
-        const fresh = next.weather.alerts.filter((alert) => {
-          const signature = alertSignature(alert);
-          if (seenAlerts.has(signature)) return false;
-          seenAlerts.add(signature);
-          return true;
-        });
-        pendingAlerts = [...new Set([...fresh, ...pendingAlerts])].slice(0, 3);
-      }
-      recentErrors.length = 0;
+      if (run !== generation) return cachedState;
+      if (forecast) recentErrors.length = 0;
+      recentErrors.length = Math.min(recentErrors.length,3);
       return next;
     } catch (error) {
+      if (run !== generation) return cachedState;
+      cooldownUntil = Date.now()+60000;
+      recentErrors.splice(2);
       recentErrors.unshift({ title: "天气暂未更新", detail: error.message, at: new Date().toISOString() });
       await sdk.logger.info(`[${APP_ID}] ${error.message}`);
       return currentState();
     } finally {
-      refreshPromise = null;
+      if (run === generation) refreshPromise = null;
     }
   })();
   return refreshPromise;
-}
-
-async function refreshBeforeStep(force = false) {
-  const operation = refreshWeather(force).catch((error) => {
-    recentErrors.unshift({ title: "天气暂未更新", detail: error.message, at: new Date().toISOString() });
-    return currentState();
-  });
-  await Promise.race([operation, new Promise((resolve) => setTimeout(resolve, WEATHER_HOOK_WAIT_MS))]);
 }
 
 function startBackgroundRefresh() {
@@ -183,6 +173,8 @@ function stopBackgroundRefresh() {
  * old timers or registrations behind.
  */
 export async function disposeRuntime() {
+  generation++;
+  activeKey = undefined;
   stopBackgroundRefresh();
   const pending = registrations;
   registrations = [];
@@ -201,8 +193,6 @@ export async function disposeRuntime() {
   cachedState = undefined;
   refreshPromise = undefined;
   writeQueue = Promise.resolve();
-  pendingAlerts = [];
-  seenAlerts.clear();
   recentErrors.length = 0;
 }
 
@@ -213,31 +203,17 @@ export default defineApp(async (appSdk) => {
   sdk = appSdk;
   await sdk.logger.info("多维感知已就绪：没有卡片和自定义设置页，只使用 Hana 原生应用设置。");
 
+  registrations.push(await sdk.tools.register(senseTool(currentState,refreshWeather,getJson)));
   try {
     const hookReceipt = await sdk.hooks.onDecision("agent/pre-step", async ({ messages }) => {
+      if (!Array.isArray(messages) || !messages.length || lastUserIndex(messages)!==messages.length-1) return undefined;
       const state = await currentState(true);
-      const index = lastUserIndex(messages);
-      if (index < 0) return undefined;
-      const prompt = messageText(messages[index].content);
-      const firstTurn = countUserMessages(messages) <= 1;
-      const weatherPrompt = isWeatherPrompt(prompt);
-      if (state.autoWeather && (firstTurn || weatherPrompt) && !state.weather) {
-        await refreshBeforeStep(true);
-      } else if (state.autoWeather && (firstTurn || weatherPrompt)) {
-        void refreshWeather(false);
-      }
-      const fresh = await currentState();
-      const includeFullWeather = fresh.autoWeather && (firstTurn || weatherPrompt);
-      const alerts = includeFullWeather || !fresh.weatherAlerts ? [] : pendingAlerts.slice();
-      const snapshot = buildSenseSnapshot(fresh, prompt, new Date(), {
-        firstTurn,
-        weatherMode: includeFullWeather ? "full" : alerts.length ? "alerts" : "none",
-        pendingAlerts: alerts,
-      });
-      const result = applySenseSnapshot(messages, snapshot);
-      if (result.injected && includeFullWeather) pendingAlerts = [];
-      else if (result.injected && alerts.length) pendingAlerts = pendingAlerts.filter((alert) => !alerts.includes(alert));
-      return result.changed ? { messages: result.messages } : undefined;
+      const plan = decide(messages,state);
+      if (!plan) return undefined;
+      if (plan.weather) void refreshWeather(false).catch(()=>{});
+      const snapshot = passive(state,plan,new Date());
+      if (!snapshot) return undefined;
+      return {messages:appendSenseSnapshot(messages,snapshot).messages};
     });
     registrations.push(hookReceipt);
   } catch (error) {
@@ -246,6 +222,16 @@ export default defineApp(async (appSdk) => {
   }
 
   const routeReceipt = await sdk.routes.register((router) => {
+    router.get('/window',async context=>{
+      const state=await currentState(true);
+      const now=new Date();
+      const w=state.autoWeather && weatherAge(state.weather,now)<3600000 ? state.weather : null;
+      return context.json({zone:state.timeZone,city:state.city || (w?.city ? w.city+' · 网络估计' : ''),
+        enabled:state.autoWeather, text:w ? w.text+' · '+w.temperature+'°C' : '',
+        details:w ? weatherWindowLines(w,state.timeZone,now) : [],
+        calendar:state.calendar ? calendarLine(now,state.timeZone,'农历') : '', moon:moonLine(now),
+        updated:w?.fetchedAt || null});
+    });
     router.get("/state", async (context) => {
       await currentState(true);
       await refreshWeather();

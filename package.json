@@ -1,6 +1,6 @@
 {
   "name": "multi-sense",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "private": true,
   "type": "module",
   "description": "为 openhanako 增加时间、天气与变化感知的 Hana v2 应用",

@@ -2,12 +2,12 @@
   "manifestVersion": 2,
   "id": "multi-sense",
   "name": "多维感知",
-  "version": "1.6.0",
-  "description": "把此刻、天气趋势与即将发生的变化，轻轻带到对话里。",
+  "version": "1.6.1",
+  "description": "按需提供时间、历法、月相与天气；无关任务保持安静。",
   "entry": "index.js",
-  "icon": "assets/icon.svg",
+  "icon": "assets/listening.png",
   "minAppVersion": "1.5.118-beta",
-  "capabilities": ["app/hooks.agent-pre-step"],
+  "capabilities": ["app/hooks.agent-pre-step", "app/tools.expose-to-model"],
   "network": {
     "allowedHosts": ["uapis.cn", "api.open-meteo.com", "geocoding-api.open-meteo.com", "air-quality-api.open-meteo.com"],
     "methods": ["GET"],
@@ -15,13 +15,16 @@
     "maxResponseBytes": 262144
   },
   "contributes": {
+    "cards": [{"id":"window","title":"多维感知","description":"查看当地时间、天气与历法，手动更新天气。","face":{"image":"assets/cover.webp"},"route":"/window.html","realization":"card","cardForm":"framed","titleMode":"auto"}],
     "settings": {
       "title": "多维感知",
       "schema": {
         "type": "object",
         "properties": {
-          "city": { "type": "string", "default": "", "title": "常在城市", "description": "填写城市或区县全名，例如「上海市」。留空则仅按网络出口大致定位，不读取系统精确位置。" },
+          "mode": { "type": "string", "title": "感知强度", "enum": ["quiet", "natural", "rich"], "ui": { "enumLabels": ["静默", "自然", "丰富"] }, "default": "natural", "description": "静默只回应明确提问，自然按需补充，丰富提供更多环境细节。各档均跳过无关任务。" },
+          "city": { "type": "string", "default": "", "title": "常在城市", "description": "填城市或区县，如上海市、鹤峰县。留空按网络出口估计，代理可能使定位偏离。关闭感知天气即可停止气象查询。" },
           "timeZone": { "type": "string", "default": "Asia/Shanghai", "title": "时区", "description": "决定当前时间、日期与昼夜判断，例如 Asia/Shanghai。" },
+          "calendar": { "type": "boolean", "default": true, "title": "中国历法", "description": "离线计算农历、节气，内置 2026、2027 年中国大陆放假调休。" },
           "autoWeather": { "type": "boolean", "default": true, "title": "感知天气", "description": "从公开天气服务获取城市天气、未来 12 小时趋势和明日预报，不读取系统精确位置。" },
           "weatherAlerts": { "type": "boolean", "default": true, "title": "留意天气变化", "description": "在相关对话中提醒明显降温、转雨、风力跳变与官方预警，不主动打断你。" }
         }
